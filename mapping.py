@@ -4,7 +4,7 @@ import re
 from functools import lru_cache
 from itertools import product
 
-from . import arp_fk
+from . import arp_fk, rigify_mapping
 from .naming import ALIASES, FINGERS, MMD, MMD_D_LEG, MMD_LEG, PROFILES, TOES, axial_kind, bone_keys, digit_aliases, name_key, side_keys
 
 
@@ -161,12 +161,36 @@ def mmd_skinned_legs(rig, index):
     return result
 
 
-def build_mapping(profile, *, controller_fk=False):
-    if controller_fk:
-        fixed, spine, neck = arp_fk.layout(profile.rig)
-        fixed.update(arp_fk.finger_layout(profile.rig))
+def target_controls(rig):
+    if arp_fk.layout(rig) is not None:
+        return arp_fk
+    if rigify_mapping.layout(rig, target=True) is not None:
+        return rigify_mapping
+    return None
+
+
+def build_mapping(profile, *, controls=None):
+    rig = profile.rig
+    if controls is arp_fk:
+        layout = arp_fk.layout(rig)
+    else:
+        layout = rigify_mapping.layout(rig, target=bool(controls))
+    if layout:
+        body, spine, neck = layout
+        if not controls:
+            try:
+                saved = mapped_names(profile)
+            except ValueError:
+                pass
+            else:
+                if saved != layout:
+                    return
+        fingers = (arp_fk.finger_layout(rig) if controls is arp_fk else
+                   rigify_mapping.finger_layout(rig, target=bool(controls)))
+        fixed = body | fingers
         for role in ALL_FIXED_ROLES:
-            setattr(profile, role_property(role), fixed.get(role, ''))
+            if controls or role in body or bone_for_role(profile, role) not in rig.data.bones:
+                setattr(profile, role_property(role), fixed.get(role, ''))
         profile.mapping_rig = profile.rig
         set_chains(profile, spine, neck)
         return
@@ -298,13 +322,18 @@ def set_chains(profile, spine, neck):
             item.bone = names[i] if i < len(names) else ''
 
 
-def mapped_names(profile, *, controller_fk=False):
+def mapped_names(profile, *, controls=None):
     fixed = {role: getattr(profile, role_property(role)) for role in ROLES}
     spine = [item.bone for item in profile.spine_bones][:profile.spine_count]
     neck = [item.bone for item in profile.neck_bones][:profile.neck_count]
-    if controller_fk:
-        if (fixed, spine, neck) != arp_fk.layout(profile.rig):
-            raise ValueError('Build Bones List to set up the Auto-Rig Pro FK controllers.')
+    if controls:
+        layout = (arp_fk.layout(profile.rig) if controls is arp_fk else
+                  rigify_mapping.layout(profile.rig, target=True))
+        if (fixed, spine, neck) != layout:
+            raise ValueError(f'Build Bones List to set up the {controls.LABEL} controls.')
+        return fixed, spine, neck
+    # Rigify's evaluated DEF torso, shoulders and limbs are on different branches.
+    if (fixed, spine, neck) == rigify_mapping.layout(profile.rig):
         return fixed, spine, neck
     required = [(role_label(role), bone) for role, bone in fixed.items() if role not in OPTIONAL]
     required.extend((f'Spine {i}', bone) for i, bone in enumerate(spine, 1))
@@ -334,15 +363,16 @@ def mapped_names(profile, *, controller_fk=False):
     return fixed, spine, neck
 
 
-def paired_digits(source, target, *, controller_fk=False):
-    if controller_fk:
-        layout = arp_fk.finger_layout(target.rig)
+def paired_digits(source, target, *, controls=None):
+    if controls:
+        layout = (arp_fk.finger_layout(target.rig) if controls is arp_fk else
+                  rigify_mapping.finger_layout(target.rig, target=True))
         return {role for role, name in layout.items()
                 if bone_for_role(target, role) == name and bone_for_role(source, role)}
     return {role for role in DIGIT_ROLES if bone_for_role(source, role) and bone_for_role(target, role)}
 
 
-def digit_parent_roles(fixed, profile, paired, *, controller_fk=False):
+def digit_parent_roles(fixed, profile, paired, *, controls=None):
     """Yield paired bone roles in parent-first order."""
     bones = profile.rig.data.bones
     for base, chain in DIGIT_CHAINS:
@@ -352,9 +382,11 @@ def digit_parent_roles(fixed, profile, paired, *, controller_fk=False):
                 continue
             name = bone_for_role(profile, role)
             parent_name = fixed[parent] if parent in fixed else bone_for_role(profile, parent)
-            if controller_fk and parent.endswith('Hand'):
+            if controls is arp_fk and parent.endswith('Hand'):
                 # The finger controls inherit the driven hand; the wrist FK control is on a parallel branch.
                 parent_name = f'hand.{parent[0].lower()}'
+            if controls is rigify_mapping and parent.endswith('Hand'):
+                parent_name = f'DEF-hand.{parent[0]}'
             if not ancestry(bones, parent_name, name):
                 if not parent.endswith('ToeBase') or not ancestry(bones, fixed[parent.replace('ToeBase', 'Foot')], name):
                     raise ValueError(f'{name} must descend from {parent_name}. Check the digit mapping.')

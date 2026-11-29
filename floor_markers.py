@@ -65,7 +65,8 @@ def draft_offsets(scene, model):
 
 
 def model_for(context, key=None):
-    from . import arp_fk, runtime
+    from . import runtime
+    from .mapping import target_controls
     from .retarget import RigModel
 
     active = runtime.session_for(context.scene, key)
@@ -76,7 +77,7 @@ def model_for(context, key=None):
         raise ValueError('Choose a target armature first.')
     profile = settings.target
     return RigModel(profile, context.evaluated_depsgraph_get(), context.scene.unit_settings.scale_length,
-                    controller_fk=arp_fk.layout(profile.rig) is not None)
+                    controls=target_controls(profile.rig))
 
 
 def refresh(context):

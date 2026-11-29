@@ -6,9 +6,9 @@ import bpy
 from bpy.app.handlers import persistent
 import numpy as np
 
-from . import actors, arp_fk, floor_markers
+from . import actors, fk_switches, floor_markers, rigify_mapping
 from .retarget import Retarget, RigModel, evaluated_matrices, reach_weights
-from .mapping import paired_digits
+from .mapping import paired_digits, target_controls
 
 
 TAG = '_toyxyz_retarget_helper'
@@ -89,10 +89,10 @@ class Session:
             raise ValueError('The target must be local or a library override.')
         graph = context.evaluated_depsgraph_get()
         unit = self.scene.unit_settings.scale_length
-        controller_fk = arp_fk.layout(dst) is not None
-        digits = paired_digits(settings.source, settings.target, controller_fk=controller_fk)
+        controls = target_controls(dst)
+        digits = paired_digits(settings.source, settings.target, controls=controls)
         self.source = RigModel(settings.source, graph, unit, digits)
-        self.target = RigModel(settings.target, graph, unit, digits, controller_fk=controller_fk)
+        self.target = RigModel(settings.target, graph, unit, digits, controls=controls)
         self.solver = Retarget(self.source, self.target)
         self.previous = self.options = self.target_transform = self.frame = None
         self.reference_editor = None
@@ -103,7 +103,9 @@ class Session:
         specs = []
         for j, name in self.target.mapped.items():
             types = ('COPY_ROTATION', 'COPY_LOCATION') if j == 0 else ('COPY_ROTATION',)
-            for kind in types if controller_fk else ('COPY_TRANSFORMS',):
+            if controls is rigify_mapping and name.startswith('tweak_spine'):
+                types = ('COPY_ROTATION', 'COPY_LOCATION')
+            for kind in types if controls else ('COPY_TRANSFORMS',):
                 specs.append((name, self.target.names[j], kind))
         if restore and self.rebind_preview(dst, pair, specs):
             self.update(graph)
@@ -115,8 +117,8 @@ class Session:
         self.helper[DESTINATION] = dst
         self.links = []
         try:
-            if controller_fk:
-                arp_fk.force_fk(dst, self.helper)
+            if controls:
+                fk_switches.force_fk(dst, self.helper, controls)
             for name, role, kind in specs:
                 constraint = dst.pose.bones[name].constraints.new(kind)
                 self.links.append((name, constraint))
@@ -197,9 +199,9 @@ class Session:
         profile = getattr(settings, side)
         if profile.rig != current.rig:
             raise ValueError('The reference armature changed.')
-        digits = paired_digits(settings.source, settings.target, controller_fk=self.target.controller_fk)
+        digits = paired_digits(settings.source, settings.target, controls=self.target.controls)
         model = RigModel(profile, graph, current.unit, digits, reference=matrices, world=current.reference_world,
-                         controller_fk=current.controller_fk)
+                         controls=current.controls)
         source, target = (model, self.target) if side == 'source' else (self.source, model)
         solver = Retarget(source, target)
         self.source, self.target, self.solver = source, target, solver
@@ -230,7 +232,7 @@ class Session:
             except (ReferenceError, RuntimeError):
                 pass
         try:
-            arp_fk.release_fk(self.helper)
+            fk_switches.release_fk(self.helper)
             remove_object(self.helper)
         except ReferenceError:
             pass
@@ -356,7 +358,7 @@ def before_save(_):
         if obj.type != 'ARMATURE' or obj.get(TAG):
             continue
         links = [constraint for _, constraint in preview_constraints(obj)]
-        links.extend(arp_fk.preview_drivers(obj))
+        links.extend(fk_switches.preview_drivers(obj))
         for link in links:
             save_mutes.append((link, link.mute))
             if not link.mute:
@@ -408,7 +410,7 @@ def clear_helpers(*, target=None, keep=()):
     for obj in objects:
         if (obj.type == 'ARMATURE' and obj.get(TAG) and obj not in keep
                 and (target is None or obj in discard or obj.get(DESTINATION) == target)):
-            arp_fk.release_fk(obj)
+            fk_switches.release_fk(obj)
             remove_object(obj)
 
 

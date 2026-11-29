@@ -49,6 +49,7 @@ def duplicate_target(scene, key, rig):
 
 
 def append(scene, *, legacy=False):
+    preserve_saved_foot_settings(scene)
     rows = scene.toyxyz_retarget_actors
     existing = {row.name for row in rows}
     number = next(i for i in range(1, len(rows) + 2) if f'Actor {i:02d}' not in existing)
@@ -60,8 +61,27 @@ def append(scene, *, legacy=False):
     return row
 
 
+def preserve_saved_foot_settings(scene):
+    if scene.toyxyz_retarget_foot_defaults_migrated:
+        return
+    # Reading a profile can create an empty property group on a fresh scene.
+    has_legacy_settings = any(name not in ('source', 'target') or len(value)
+                              for name, value in scene.toyxyz_retarget.items())
+    if scene.toyxyz_retarget_actors_initialized or has_legacy_settings:
+        # Files saved before the default change may omit these properties.
+        for _, settings in entries(scene):
+            if not settings.is_property_set('staged_ankle_reach'):
+                settings.staged_ankle_reach = False
+            if not settings.is_property_set('foot_contact_stiffness'):
+                settings.foot_contact_stiffness = 0.
+    scene.toyxyz_retarget_foot_defaults_migrated = True
+
+
 @persistent
 def ensure_existing(_=None):
     for scene in bpy.data.scenes:
-        if scene.library is None and not scene.toyxyz_retarget_actors_initialized:
+        if scene.library is not None:
+            continue
+        preserve_saved_foot_settings(scene)
+        if not scene.toyxyz_retarget_actors_initialized:
             append(scene, legacy=True)

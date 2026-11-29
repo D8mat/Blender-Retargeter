@@ -6,15 +6,15 @@ from bpy.props import (
     PointerProperty, StringProperty,
 )
 
-from . import actors, arp_fk, bake, floor_markers, mapping_ui, reference, runtime
-from .mapping import ALL_FIXED_ROLES, reset_mapping, resize, role_label, role_property
+from . import actors, bake, floor_markers, mapping_ui, reference, runtime
+from .mapping import ALL_FIXED_ROLES, reset_mapping, resize, role_label, role_property, target_controls
 from .retarget import evaluated_matrices
 
 
 bl_info = {
     'name': 'Toyxyz Blender Retargeter',
     'author': 'Toyxyz',
-    'version': (0, 4, 30),
+    'version': (0, 4, 38),
     'blender': (5, 0, 0),
     'location': '3D View > Sidebar > Retarget',
     'category': 'Animation',
@@ -130,7 +130,7 @@ class TRG_PG_Settings(bpy.types.PropertyGroup):
     floor_contact: BoolProperty(name='Floor Contact', description='Correct foot penetration around the heel or forefoot',
                                 default=True, update=runtime.request_refresh)
     foot_contact_stiffness: FloatProperty(
-        name='Feet Contact Stiffness', subtype='PERCENTAGE', min=0., max=100., default=0.,
+        name='Feet Contact Stiffness', subtype='PERCENTAGE', min=0., max=100., default=100.,
         description='Preserve ankle rotation during floor contact. At 100%, correct penetration using position only',
         update=runtime.request_refresh)
     knee_extension_damping: FloatProperty(
@@ -160,7 +160,7 @@ class TRG_PG_Settings(bpy.types.PropertyGroup):
         update=runtime.request_refresh)
     staged_ankle_reach: BoolProperty(
         name='Staged Ankle Reach', description='Follow ankle travel while guiding knee flexion with the reference pose',
-        update=runtime.request_refresh)
+        default=True, update=runtime.request_refresh)
 
 
 for part, joint, default_position in (('hand', 'wrist', 0.), ('foot', 'ankle', 100.)):
@@ -469,7 +469,7 @@ class TRG_PT_retarget(bpy.types.Panel):
             reference_button(row, reference.editor.side, 'CANCEL', 'Cancel')
             return
         active = runtime.is_active()
-        controller_fk = arp_fk.layout(settings.target.rig) is not None
+        controls = target_controls(settings.target.rig)
         profiles = (settings.source, settings.target)
         pair = layout.column()
         pair.enabled = not active
@@ -477,8 +477,8 @@ class TRG_PT_retarget(bpy.types.Panel):
             row = pair.row(align=True)
             row.prop(profile, 'rig', text=title)
             row.operator('toyxyz_retarget.use_selected_rig', text='', icon='EYEDROPPER').side = side
-        if controller_fk:
-            layout.label(text='Target: Auto-Rig Pro FK', icon='ARMATURE_DATA')
+        if controls:
+            layout.label(text=f'Target: {controls.LABEL}', icon='ARMATURE_DATA')
         layout.operator('toyxyz_retarget.live', text='Disconnect' if active else 'Connect',
                         icon='UNLINKED' if active else 'LINKED')
         if active:
@@ -544,14 +544,14 @@ class TRG_PT_retarget(bpy.types.Panel):
             import_row.enabled = not active
             import_row.operator('toyxyz_retarget.import_bone_mapping', text='Import', icon='IMPORT')
             files.operator('toyxyz_retarget.export_bone_mapping', text='Export', icon='EXPORT')
-            mapping_ui.draw_editor(box, settings, editable=not active, controller_fk=controller_fk)
+            mapping_ui.draw_editor(box, settings, editable=not active, controller_fk=bool(controls))
             if disclosure(box, settings, 'show_body'):
                 main = box.column()
                 columns = main.row()
                 columns.enabled = not active
                 for (side, title, _), profile in zip(SIDES, profiles):
                     col = columns.column(align=True)
-                    col.enabled = side != 'target' or not controller_fk
+                    col.enabled = side != 'target' or not controls
                     col.label(text=title)
                     col.prop(profile, 'spine_count')
                     col.prop(profile, 'neck_count')
@@ -579,6 +579,7 @@ def register():
     bpy.types.Scene.toyxyz_retarget_actors = CollectionProperty(type=TRG_PG_Actor)
     bpy.types.Scene.toyxyz_retarget_actor_index = IntProperty(min=0)
     bpy.types.Scene.toyxyz_retarget_actors_initialized = BoolProperty(options={'HIDDEN'})
+    bpy.types.Scene.toyxyz_retarget_foot_defaults_migrated = BoolProperty(options={'HIDDEN'})
     bpy.app.handlers.load_post.append(actors.ensure_existing)
     bpy.app.timers.register(actors.ensure_existing, first_interval=0.)
     runtime.register()
@@ -595,6 +596,7 @@ def unregister():
     if bpy.app.timers.is_registered(actors.ensure_existing):
         bpy.app.timers.unregister(actors.ensure_existing)
     bpy.app.handlers.load_post.remove(actors.ensure_existing)
+    del bpy.types.Scene.toyxyz_retarget_foot_defaults_migrated
     del bpy.types.Scene.toyxyz_retarget_actors_initialized
     del bpy.types.Scene.toyxyz_retarget_actor_index
     del bpy.types.Scene.toyxyz_retarget_actors

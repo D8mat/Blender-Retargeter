@@ -10,6 +10,7 @@ from ._core.arm_reach import place_calibrated_wrist, place_fk_wrist, softened_go
 from ._core.leg_reach import GuidedLegReach, StagedLegReach
 from ._core.pose import Pose, Skeleton, UP, reach_interval, rotation_fraction, smoothstep
 from ._core.reach_geometry import rest_bend
+from . import rigify_mapping
 from .mapping import SIDES, ancestry, digit_parent_roles, mapped_names
 
 
@@ -35,10 +36,12 @@ def rotation(matrix):
 
 
 class RigModel:
-    def __init__(self, profile, depsgraph, unit, paired=(), *, reference=None, world=None, controller_fk=False):
+    def __init__(self, profile, depsgraph, unit, paired=(), *, reference=None, world=None, controls=None):
         rig = self.rig = profile.rig
-        self.controller_fk = controller_fk
-        fixed, spine, neck = mapped_names(profile, controller_fk=controller_fk)
+        self.controls = controls
+        self.controller_fk = controls is not None
+        fixed, spine, neck = mapped_names(profile, controls=controls)
+        rigify_source = not controls and (fixed, spine, neck) == rigify_mapping.layout(rig)
         reference = reference_matrices(profile) if reference is None else reference
         world = rig.evaluated_get(depsgraph).matrix_world if world is None else world
         self.reference_world = world = world.copy()
@@ -86,7 +89,7 @@ class RigModel:
         for side in SIDES:
             arm = fixed[side + 'Arm']
             shoulder_base = fixed[side + 'Shoulder'] or arm
-            chest = self.spine[-1] if controller_fk else next(
+            chest = self.spine[-1] if controls or rigify_source else next(
                 j for j, bone in reversed(list(zip(self.spine, spine)))
                 if ancestry(rig.data.bones, bone, shoulder_base))
             shoulder = add(side + 'Shoulder', chest, fixed[side + 'Shoulder'], position=head(arm))
@@ -103,7 +106,7 @@ class RigModel:
             ends.extend((positions[parent], positions[toe], end))
 
         used = set(self.mapped.values())
-        for role, parent, name in digit_parent_roles(fixed, profile, paired, controller_fk=controller_fk):
+        for role, parent, name in digit_parent_roles(fixed, profile, paired, controls=controls):
             if name in used:
                 raise ValueError(f'{name} is assigned to more than one role.')
             joint = add(role, self.names.index(parent), name)
@@ -323,7 +326,7 @@ class Retarget:
             self.guided.gain if settings.travel == 'PROPORTIONAL' else 1.) * settings.stride_scale
         ankle_t, ankle_r = zip(*reach_weights(settings, 'foot'))
         legs = self.guided
-        if getattr(settings, 'staged_ankle_reach', False) and any(ankle_t):
+        if getattr(settings, 'staged_ankle_reach', False):
             if self.staged is None:
                 self.staged = StagedLegReach(self.source.skeleton, self.target.skeleton, gain=self.guided.gain)
             legs = self.staged
@@ -369,13 +372,14 @@ class Retarget:
             origin = pose.positions[shoulder]
             # A target at the shoulder has no reliable direction for the bend plane.
             position *= smoothstep(np.linalg.norm(goal - origin) / (.02 * sum(limb.lengths)))
-            goal = softened_goal(origin, goal, limb.bounds)
             if calibrated:
                 changed = place_calibrated_wrist(pose, limb, goal, position,
-                                                 self.wrist_rest_poles[limb.joints])
+                                                 self.wrist_rest_poles[limb.joints],
+                                                 target_skeleton.rest[wrist]-target_skeleton.rest[shoulder])
                 if not changed:
                     continue
             else:
+                goal = softened_goal(origin, goal, limb.bounds)
                 place_fk_wrist(pose, limb, (goal - pose.positions[wrist]) * position)
             if rotation == 1.:
                 continue

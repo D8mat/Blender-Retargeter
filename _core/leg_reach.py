@@ -4,38 +4,60 @@ import math
 
 import numpy as np
 
-from .pose import FORWARD, UP, Pose, bone_frame, reach_interval, rotation_fraction, smoothstep, swing, unit
-from .reach_geometry import aim_direction, aim_midpoint, projected, rest_bend
+from .pose import UP, Pose, bone_frame, reach_interval, rotation_fraction, smoothstep, swing, unit
+from .reach_geometry import projected, rest_bend
 
 
-def knee_plane(old_upper, old_lower, direction):
-    old_direction = unit(old_upper + old_lower, -UP)
-    source_bend = old_upper - old_direction * (old_upper @ old_direction)
-    magnitude = np.linalg.norm(source_bend)
-    hint = FORWARD - old_direction * (FORWARD @ old_direction)
-    bend = swing(old_direction, direction) @ unit(source_bend if magnitude > .007 else hint, bone_frame(old_direction)[:, 2])
-    return bend
+from .limb_reach import hinge_rotation, relax_limb
+from .floor_reach import place_floor
 
 
-def place_leg(pose, skeleton, side, ankle_goal, ankle_rotation):
+def knee_cue(upper, axis, hinge, thigh_length, requested_height):
+    """Use the posed hinge for new bend when the incoming plane is weak."""
+    observed = projected(upper, axis)
+    magnitude = float(np.linalg.norm(observed))
+    reference = np.cross(hinge, axis)
+    # Reliability is an angle, so geometrically identical rigs agree at all scales.
+    weight = smoothstep((magnitude/thigh_length-.035)/.17)
+    extra = (1.-weight)*max(0., requested_height-magnitude)
+    return (observed+extra*reference)/max(magnitude+extra, 1e-9)
+
+
+def place_leg(pose, skeleton, side, hinge, ankle_goal, ankle_rotation):
     upper, lower, ankle, toe, tip = skeleton.legs[side]
     p, g = pose.positions, pose.rotations
     a, b = skeleton.lengths[side]
     old_upper, old_lower = p[lower] - p[upper], p[ankle] - p[lower]
     desired = ankle_goal - p[upper]
-    direction = unit(desired, unit(old_upper + old_lower, -UP))
+    old_direction = unit(old_upper + old_lower, unit(old_upper, -UP))
+    radius = float(np.linalg.norm(desired))
+    direction = unit(desired, old_direction)
+    # Aim has no unique direction near the hip or across an opposing axis.
+    # Keep a stable portion of the incoming aim when the new direction is ill-defined.
+    aim_weight = smoothstep(radius / (.02*(a+b))) * smoothstep((1.+direction@old_direction)/.12)
+    direction = unit(old_direction+aim_weight*(direction-old_direction), old_direction)
     low, high = reach_interval(a, b)
-    distance = min(max(np.linalg.norm(desired), low), high)
-    bend = knee_plane(old_upper, old_lower, direction)
+    distance = min(max(radius, low), high)
+    aim = swing(old_direction, direction)
     along = (a*a - b*b + distance*distance) / (2*distance)
-    first = along * direction + math.sqrt(max(0., a*a - along*along)) * bend
-    second = distance * direction - first
+    requested_height = math.sqrt(max(0., a*a - along*along))
+    cue = knee_cue(old_upper, old_direction, g[upper]@hinge, a, requested_height)
+    cue_length = float(np.linalg.norm(cue))
+    # Two opposed cues can cancel. In that neighbourhood, ask for less bend
+    # rather than normalizing an unstable direction to full amplitude.
+    fit = smoothstep(cue_length/.55)
+    distance = (a+b) + fit*fit*(distance-(a+b))
+    along = (a*a - b*b + distance*distance) / (2*distance)
+    height = math.sqrt(max(0., a*a - along*along))
+    pole = (height/max(cue_length, 1e-9)) * (aim@cue)
+    first = along*direction+pole
+    second = distance*direction-first
     toe_local = g[ankle].T @ g[toe]
     tip_local = g[toe].T @ g[tip]
-    g[upper] = swing(old_upper, first) @ g[upper]
-    g[lower] = swing(old_lower, second) @ g[lower]
+    g[upper] = swing(aim@old_upper, first) @ aim @ g[upper]
+    g[lower] = swing(aim@old_lower, second) @ aim @ g[lower]
     g[ankle] = ankle_rotation
-    p[lower], p[ankle] = p[upper] + first, p[upper] + distance * direction
+    p[lower], p[ankle] = p[upper] + first, p[upper] + first + second
     p[toe] = p[ankle] + g[ankle] @ skeleton.offsets[toe]
     g[toe] = g[ankle] @ toe_local
     p[tip] = p[toe] + g[toe] @ skeleton.offsets[tip]
@@ -69,15 +91,33 @@ def soften_extension(origin, ankle, fk_ankle, lengths, strength):
     if distance <= limit - width:
         return ankle
     radius = limit - width * math.exp(-(distance - limit + width) / width) if width > 1e-9 else limit
-    # On upright legs, adjust height first so the projected foot path is retained.
-    radial = vector * (radius / distance)
+    if radius <= 0.:
+        return origin.copy()
+    # Project onto the softened reach sphere with a continuous directional
+    # metric. Upright goals resist horizontal movement; horizontal goals use
+    # radial correction. Unlike a height-only solution, this has no tangent
+    # feasibility boundary or direction-switching angle.
     horizontal = float(vector[0]**2 + vector[2]**2)
-    if horizontal >= radius*radius:
-        return origin + radial
-    vertical = vector.copy()
-    vertical[1] = math.copysign(math.sqrt(radius*radius - horizontal), vector[1])
-    preference = smoothstep(abs(vertical[1]) / (.24 * (a+b)))
-    return origin + radial + preference*(vertical - radial)
+    mobility = horizontal / (distance*distance)
+
+    def squared_error(multiplier):
+        return (horizontal/(1. + multiplier*mobility)**2 +
+                vector[1]**2/(1. + multiplier)**2 - radius*radius)
+
+    low, high = 0., max(1., distance/radius - 1.)
+    while squared_error(high) > 0.:
+        high *= 2.
+    for _ in range(40):
+        middle = .5*(low+high)
+        if squared_error(middle) > 0.:
+            low = middle
+        else:
+            high = middle
+    multiplier = .5*(low+high)
+    corrected = vector.copy()
+    corrected[::2] /= 1. + multiplier*mobility
+    corrected[1] /= 1. + multiplier
+    return origin + corrected
 
 
 class GuidedLegReach:
@@ -87,6 +127,11 @@ class GuidedLegReach:
         self.source_hips = [leg[0] for leg in source.legs]
         self.source_ankles = [leg[2] for leg in source.legs]
         self.target_ankles = [leg[2] for leg in target.legs]
+        self.hinges = []
+        for leg in target.legs:
+            hip, knee, ankle = leg[:3]
+            line = unit(target.rest[ankle] - target.rest[hip], -UP)
+            self.hinges.append(unit(np.cross(line, rest_bend(target, leg[:3], leg=True)), bone_frame(line)[:, 0]))
         feet = {joint for leg in target.legs for joint in leg[2:]}
         self.foot_children = []
         for joint, parent in enumerate(target.parents):
@@ -134,7 +179,9 @@ class GuidedLegReach:
 
         # Pivot near the lower support point and roll only when the other point is also near the floor.
         weight = smoothstep(depth/(.015 + 3.*softness)) * (1.-smoothstep((heights.max()-.020)/.055))
-        weight *= 1.-stiffness
+        # A sole facing away from the floor has no meaningful flattening
+        # direction; retain its FK rotation through inverted poses.
+        weight *= (1.-stiffness)*smoothstep(float((rotation@UP)@UP))
         corrected = rotation_fraction(swing(rotation @ UP, UP), weight) @ rotation
         heel_weight = smoothstep(.5 + (heights[1]-heights[0])/.016)
         support = heel_weight*markers[0] + (1.-heel_weight)*markers[1]
@@ -146,7 +193,8 @@ class GuidedLegReach:
         if knee_bend > 0.:
             source_ankle, source_hip = self.source_ankles[side], self.source_hips[side]
             relative = source.positions[source_ankle] - source.positions[source_hip]
-            local_goal = origin + self.leg_scale[side]*relative + self.leg_span_offset[side]
+            local_goal = (origin + self.leg_scale[side]*relative +
+                          source.rotations[source_hip] @ self.leg_span_offset[side])
             clearance = self.source.sole(source, side)[:, 1].min() - self.source.floor
             free = smoothstep((clearance - .015) / (.14 * sum(self.source.lengths[side])))
             position = position + knee_bend*free*(local_goal - position)
@@ -167,7 +215,7 @@ class GuidedLegReach:
             position = soften_extension(origin, position, ankle_fk, lengths, knee_extension)
         if rotation_weight < 1. and np.linalg.norm(position - ankle_fk) > 1e-9:
             preview = Pose(pose.positions.copy(), pose.rotations.copy())
-            place_leg(preview, self.target, side, position, rotation)
+            place_leg(preview, self.target, side, self.hinges[side], position, rotation)
             inherited = preview.rotations[shin] @ pose.rotations[shin].T @ rotation
             rotation = rotation_fraction(rotation @ inherited.T, rotation_weight) @ inherited
         before_floor = rotation
@@ -178,7 +226,7 @@ class GuidedLegReach:
                                                  softness=.020 * max(knee_extension, knee_bend) * sum(lengths))
         if weight == 0. and np.array_equal(rotation, before_floor) and np.linalg.norm(position - ankle_fk) <= 1e-9:
             return
-        place_leg(pose, self.target, side, position, rotation)
+        place_leg(pose, self.target, side, self.hinges[side], position, rotation)
 
     def solve(self, source, fk, *, floor_contact=False, planar_travel=None, hip_offset=0., foot_stiffness=0.,
               ankle_position_reach=(1., 1.), ankle_rotation_reach=(1., 1.), contact_soles=None,
@@ -198,106 +246,20 @@ class GuidedLegReach:
         return pose
 
 
-def aim_swing(before, target, hinge):
-    after = unit(target, before)
-    middle = aim_midpoint(before, after, np.cross(hinge, before))
-    if middle is None:
-        return swing(before, after)
-    return swing(middle, after) @ swing(before, middle)
-
-
-def hinge_rotation(axis, angle):
-    x, y, z = axis
-    cross = np.array([[0., -z, y], [z, 0., -x], [-y, x, 0.]])
-    return np.eye(3) + math.sin(angle)*cross + (1.-math.cos(angle))*(cross @ cross)
-
-
 class StagedLegReach(GuidedLegReach):
-    def __init__(self, source, target, *, gain):
-        super().__init__(source, target, gain=gain)
-        self.hinges = []
-        self.rest_thighs = []
-        for leg in target.legs:
-            hip, knee, ankle = leg[:3]
-            line = unit(target.rest[ankle] - target.rest[hip], -UP)
-            self.hinges.append(unit(np.cross(line, rest_bend(target, leg[:3], leg=True)), bone_frame(line)[:, 0]))
-            self.rest_thighs.append(unit(target.rest[knee] - target.rest[hip], line))
-
-    def bend_axis(self, pose, side, upper, lower):
-        axis = unit(upper + lower, unit(upper, -UP))
-        body = pose.rotations[0]
-        body_hinge = body @ self.hinges[side]
-        # Transport the calibrated axis using the thigh direction. Axial FK
-        # twist has little leverage over a nearly collinear geometric plane.
-        reference = aim_swing(body @ self.rest_thighs[side], upper, body_hinge) @ body_hinge
-        area = np.cross(lower, upper)
-        geometric = unit(area, reference)
-        confidence = smoothstep((np.linalg.norm(area)/(np.linalg.norm(upper)*np.linalg.norm(lower))
-                                 - math.sin(math.radians(2.))) /
-                                (math.sin(math.radians(20.)) - math.sin(math.radians(2.))))
-        return axis, aim_direction(reference, geometric, confidence, axis)
-
-    def place(self, pose, side, goal, weight, extension, *, guard_fold=True):
-        hip, knee, ankle, *_ = self.target.legs[side]
-        origin = pose.positions[hip]
-        upper = pose.positions[knee] - origin
-        lower = pose.positions[ankle] - pose.positions[knee]
-        fk_vector = upper + lower
-        if weight <= 0. or np.linalg.norm(goal - pose.positions[ankle]) <= 1e-9:
+    def place(self, pose, side, goal, weight, extension):
+        if weight <= 0.:
             return
-        axis, hinge = self.bend_axis(pose, side, upper, lower)
-        lengths = self.target.lengths[side]
+        hip, _, ankle = self.target.legs[side][:3]
         if extension > 0.:
-            goal = soften_extension(origin, goal, pose.positions[ankle], lengths, extension)
-        goal_vector = goal - origin
-        goal_radius = np.linalg.norm(goal_vector)
-        if guard_fold:
-            span = sum(lengths)
-            fk_radius = np.linalg.norm(fk_vector)
-            confidence = smoothstep((goal_radius/span - .045)/.20)
-            folded = 1. - smoothstep((fk_radius/span - .10)/.18)
-            direction = aim_direction(axis, unit(goal_vector, axis), confidence*(1. - .65*folded),
-                                      np.cross(hinge, axis))
-            goal_radius += folded*(1. - confidence)*(fk_radius - goal_radius)
-            goal_vector = goal_radius*direction
-
-        # The first pass steers the full chain toward the weighted ankle.
-        aim = fk_vector + weight*(goal_vector - fk_vector)
-        # Opposed endpoints can cancel their Cartesian blend near 50%.
-        confidence = smoothstep(np.linalg.norm(aim)/(.08*sum(lengths)))
-        aim = aim_direction(axis, unit(aim, axis), confidence, np.cross(hinge, axis))
-        first = aim_swing(axis, aim, hinge)
-        u, v, normal = first @ upper, first @ lower, first @ hinge
-
-        # The knee changes the projected end distance in its hinge plane.
-        p, q = projected(u, normal), projected(v, normal)
-        a, b = np.linalg.norm(p), np.linalg.norm(q)
-        current = np.linalg.norm(p+q)
-        height = (u+v) @ normal
-        planar_goal = math.sqrt(max(0., goal_radius*goal_radius - height*height))
-        radius = np.clip(current + weight*(planar_goal-current), abs(a-b), a+b)
-        existing = math.atan2(normal @ np.cross(p, q), p @ q)
-        cosine = (radius*radius - a*a - b*b)/max(2.*a*b, 1e-14)
-        flexion = existing if a*b < 1e-10 else -math.acos(float(np.clip(cosine, -1., 1.)))
-        knee_turn = hinge_rotation(normal, flexion-existing)
-        v = knee_turn @ v
-
-        # The second aim compensates for the endpoint change caused by flexion.
-        flexed = u + v
-        second = aim_swing(unit(flexed, first @ axis), aim, normal)
-        pose.positions[knee] = origin + second @ u
-        pose.positions[ankle] = origin + second @ flexed
-        pose.rotations[hip] = second @ first @ pose.rotations[hip]
-        pose.rotations[knee] = second @ knee_turn @ first @ pose.rotations[knee]
+            goal = soften_extension(pose.positions[hip], goal, pose.positions[ankle],
+                                    self.target.lengths[side], extension)
+        goal = pose.positions[ankle]+weight*(goal-pose.positions[ankle])
+        relax_limb(pose, self.target.legs[side][:3], self.target.lengths[side],
+                   self.hinges[side], goal, preserve_pose=True)
 
     def solve_ankle(self, source, pose, side, ankle, position, weight, rotation_weight, *,
                     floor_contact, foot_stiffness, markers, knee_extension, knee_bend):
-        if weight == 0.:
-            super().solve_ankle(source, pose, side, ankle, position, weight, rotation_weight,
-                                floor_contact=floor_contact, foot_stiffness=foot_stiffness, markers=markers,
-                                knee_extension=knee_extension, knee_bend=knee_bend)
-            return
-
         hip, knee, _, toe, tip = self.target.legs[side]
         p, g = pose.positions, pose.rotations
         original = g[ankle].copy()
@@ -312,7 +274,7 @@ class StagedLegReach(GuidedLegReach):
             adjusted, rotation = self.floor_goal(
                 side, p[ankle], rotation, stiffness=foot_stiffness,
                 markers=markers, softness=.020*max(knee_extension, knee_bend)*sum(self.target.lengths[side]))
-            self.place(pose, side, adjusted, 1., 0., guard_fold=False)
+            place_floor(pose, self.target, side, self.hinges[side], adjusted)
         g[ankle] = rotation
         p[toe] = p[ankle] + rotation @ self.target.offsets[toe]
         g[toe] = rotation @ toe_local

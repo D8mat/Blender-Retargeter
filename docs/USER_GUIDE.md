@@ -86,12 +86,14 @@ For a one-handed reach, enable **Separate Left / Right** and adjust **Position R
 | --- | --- |
 | **Position Reach** | Controls how closely the target ankle follows the source ankle path scaled to the target rig. The default is 100%. |
 | **Rotation Reach** | Controls how much of the mapped ankle orientation is retained after position correction. The default is 100%. |
-| **Staged Ankle Reach** | Guides knee flexion using the reference pose while aiming the leg toward the ankle target. It is off by default. |
-| **Separate Left / Right** | Lets each ankle use its own position and rotation values. |
+| **Staged Ankle Reach** | Guides knee flexion using the reference pose while aiming the leg toward the ankle target. It is on by default. |
+| **Separate Left / Right** | Lets each ankle use its own position and rotation values. It is off by default. |
 | **Floor Contact** | Corrects penetration using the heel and ball of each foot. It is on by default. |
-| **Feet Contact Stiffness** | Preserves ankle rotation during floor correction. At the default 0%, the solver can adjust rotation as well as position. At 100%, it corrects floor contact through position only. |
+| **Feet Contact Stiffness** | Preserves ankle rotation during floor correction. The default is 100%, which corrects floor contact through position only. Lower values allow the solver to adjust rotation as well. |
 
-Set **Source Floor** and **Target Floor** while the actor is disconnected. **World Z = 0** uses the scene's zero-height plane. **Reference Soles** uses the floor level derived from the chosen rig's calibrated feet. **Source Floor Offset (m)** and **Target Floor Offset (m)** raise or lower their respective planes. Reconnect to preview the changes.
+Both floors default to **World Z = 0** with a 0 m offset. Set **Source Floor** and **Target Floor** while the actor is disconnected. **Reference Soles** uses the floor level derived from the chosen rig's calibrated feet. **Source Floor Offset (m)** and **Target Floor Offset (m)** raise or lower their respective planes. Reconnect to preview the changes.
+
+New actors start with these defaults. Existing actors retain their saved foot settings.
 
 For a walk on a character with different leg lengths, start with **Root Travel** set to **Scale to Proportions**. Compare **Position Reach** at a few values while the feet are planted, then check the knees during the swing. Use the target floor and contact markers to tune where its shoes meet the plane.
 
@@ -100,6 +102,14 @@ For a walk on a character with different leg lengths, start with **Root Travel**
 - **Extension Damping** eases toward full leg extension and retains more of the original FK bend near a straight leg. The default is 70%.
 - **Bend Preservation** guides airborne legs toward the source bend and eases the transition into floor correction. The default is 60%.
 - Compare changes across several frames. A value that softens a straightening knee in a walk may change the shape of a deep bend in another part of the same clip.
+
+**Staged Ankle Reach** uses bounded, damped joint corrections with an FK posture preference. During floor correction, a nearly straight knee bends along the calibrated joint axis. A more strongly flexed knee keeps more of its existing direction. Near reach limits, a bounded fallback protects the pose. Floor correction remains active at zero Position Reach and evaluates the current frame independently. See [floor fitting and knee stability](FLOOR_STABILITY.md).
+
+With **Staged Ankle Reach** off, the Guided path fits the ankle position geometrically. It adds bend along the calibrated knee axis when the incoming bend is too shallow to guide that change. Near competing bend directions or an ankle aim passing through the hip, it can relax the ankle target to keep the knee stable.
+
+**Calibrated Wrist Reach** takes a bounded correction toward the calibrated wrist target. Full Position Reach is a best-effort influence, not a guarantee that the wrist reaches an arbitrary point. This avoids large elbow changes when a rapidly moving goal is unreachable.
+
+Check extreme poses over several frames. A fixed pelvis and different limb lengths can make a floor target unreachable, especially in inverted or deeply folded poses. An inverted leg can also change its knee bend direction as it straightens. Hand, torso, and terrain contacts are outside the foot solver's scope.
 
 ### Root
 
@@ -164,6 +174,10 @@ Use **Bake All** to write one Action for each connected actor. Each pair uses it
 For a standard generated Auto-Rig Pro humanoid, select the rig as **Target** and click **Build Bones List**. The panel displays **Target: Auto-Rig Pro FK** when the controller layout is recognized. The connection switches the four limbs to FK and drives their controllers, along with the pelvis, torso, and head. Disconnecting restores the previous switch behavior.
 
 Baking writes controller rotations, pelvis translation, and the FK switch values. The baked motion uses the rig's constraints and drivers and leaves the FK controllers available for editing in Pose Mode. For fingers, **Build Bones List** can match FK controls such as `c_index1.l` through `c_index3.l` when they are present. A custom control layout may need manual mapping or an exported deform skeleton.
+
+### Rigify
+
+Select a generated **Human** or **Basic Human** rig as **Source** or **Target**, then click **Build Bones List**. As a source, the rig supplies its evaluated deform-bone motion in both IK and FK. As a target, the panel shows **Target: Rigify FK**, and the add-on uses the torso, spine and neck tweaks, head, limb FK controls, and available finger controls. Disconnecting restores the previous IK/FK settings. Baking creates an Action on the controls and keys the limbs in FK.
 
 ### MMD and other naming families
 

@@ -3,7 +3,7 @@
 import numpy as np
 
 from .pose import UP, bone_frame, smoothstep, swing, unit
-from .reach_geometry import aim_direction, projected, transported_pole
+from .limb_reach import relax_limb
 
 
 def softened_goal(origin, goal, bounds):
@@ -74,52 +74,19 @@ def place_fk_wrist(pose, limb, offset):
         pose.positions[child] += end_shift
 
 
-def place_calibrated_wrist(pose, limb, goal, weight, rest_pole):
+def place_calibrated_wrist(pose, limb, goal, weight, rest_pole, rest_axis):
     if weight <= 0.:
         return False
     shoulder, elbow, wrist = limb.joints
-    origin = pose.positions[shoulder]
-    first, second = limb.lengths
-    fk_vector = pose.positions[wrist] - origin
-    goal_vector = goal - origin
-    if np.linalg.norm(goal_vector - fk_vector) <= 1e-8:
+    if np.linalg.norm(goal - pose.positions[wrist]) <= 1e-8:
         return False
-    fk_radius = np.linalg.norm(fk_vector)
-    goal_radius = np.linalg.norm(goal_vector)
-    axis = unit(fk_vector, unit(goal_vector, np.array([1., 0., 0.])))
-    elbow_offset = projected(pose.positions[elbow] - origin, axis)
-    reference = pose.rotations[shoulder] @ rest_pole
-    reference = unit(projected(reference, axis), bone_frame(axis)[:, 0])
-    geometric = unit(elbow_offset, reference)
-    near_straight = 1. - smoothstep((np.linalg.norm(elbow_offset)/first - .05)/.11)
-    bends_further = smoothstep((fk_radius - goal_radius)/(.04 * (first + second)))
-    pole = aim_direction(geometric, reference, near_straight*bends_further, np.cross(axis, geometric))
-    pole = unit(projected(pole, axis), geometric)
-
-    vector = fk_vector + weight*(goal_vector - fk_vector)
-    distance = np.linalg.norm(vector)
-    radius = float(np.clip(distance, *limb.bounds))
-    # Within the unreachable inner radius, avoid flipping as opposing
-    # targets cancel. Reachable wrist positions use the Cartesian blend.
-    aim = unit(vector, axis)
-    if distance < limb.bounds[0]:
-        aim = aim_direction(axis, aim, smoothstep(distance / limb.bounds[0]), pole)
-
-    wrist_goal = origin + radius*aim
-    desired = wrist_goal - origin
-    direction = unit(desired, unit(fk_vector, -UP))
-    distance = np.clip(np.linalg.norm(desired), *limb.bounds)
-    along = (first*first - second*second + distance*distance) / (2. * distance)
-    bend = transported_pole(axis, aim, pole)
-    old_first = pose.positions[elbow] - origin
-    old_second = fk_vector - old_first
-    new_first = along*direction + np.sqrt(max(0., first*first - along*along))*bend
-    new_second = distance*direction - new_first
-    new_wrist = origin + new_first + new_second
-    shift = new_wrist - pose.positions[wrist]
-    pose.positions[elbow], pose.positions[wrist] = origin + new_first, new_wrist
-    pose.rotations[shoulder] = swing(old_first, new_first) @ pose.rotations[shoulder]
-    pose.rotations[elbow] = swing(old_second, new_second) @ pose.rotations[elbow]
+    previous = pose.positions[wrist].copy()
+    hinge = unit(np.cross(unit(rest_axis, -UP), rest_pole), bone_frame(rest_axis)[:, 0])
+    requested = previous + weight*(goal-previous)
+    # A single regularized step has a bounded response to rapid changes in
+    # unreachable wrist goals. Repeated endpoint fitting can change branches.
+    relax_limb(pose, limb.joints, limb.lengths, hinge, requested, preserve_pose=True, iterations=1)
+    shift = pose.positions[wrist] - previous
     for child in limb.children:
         pose.positions[child] += shift
     return True

@@ -9,10 +9,10 @@ from bpy.app.handlers import persistent
 from bpy.props import EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
-from . import actors, arp_fk, floor_markers, reference, runtime
+from . import actors, floor_markers, reference, runtime
 from .mapping import (
     ALL_FIXED_ROLES, FINGER_CHAINS, TOE_CHAINS, body_rows, bone_for_role, build_mapping,
-    mapped_names, resize, role_field, role_label, role_property,
+    mapped_names, resize, role_field, role_label, role_property, target_controls,
 )
 
 
@@ -72,10 +72,10 @@ class TRG_OT_build_bones_list(bpy.types.Operator):
             return {'CANCELLED'}
         incomplete = []
         for profile, label in ((settings.source, 'Source'), (settings.target, 'Target')):
-            controller_fk = label == 'Target' and arp_fk.layout(profile.rig) is not None
-            build_mapping(profile, controller_fk=controller_fk)
+            controls = target_controls(profile.rig) if label == 'Target' else None
+            build_mapping(profile, controls=controls)
             try:
-                mapped_names(profile, controller_fk=controller_fk)
+                mapped_names(profile, controls=controls)
             except ValueError:
                 incomplete.append(label)
         sync_rows(settings)
@@ -233,8 +233,9 @@ class TRG_OT_use_selected_bone(bpy.types.Operator):
         if settings is None:
             return {'CANCELLED'}
         profile = getattr(settings, self.side)
-        if self.side == 'target' and arp_fk.layout(profile.rig) is not None:
-            self.report({'WARNING'}, 'Build Bones List assigns the Auto-Rig Pro FK controls.')
+        controls = target_controls(profile.rig) if self.side == 'target' else None
+        if controls:
+            self.report({'WARNING'}, f'Build Bones List assigns the {controls.LABEL} controls.')
             return {'CANCELLED'}
         roles = (*body_rows(profile, profile), *FINGER_ROWS, *TOE_ROWS)
         if self.role not in roles:

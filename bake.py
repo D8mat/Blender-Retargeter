@@ -6,7 +6,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 import numpy as np
 
-from . import arp_fk, floor_markers, reference, runtime
+from . import fk_switches, floor_markers, reference, runtime
 from .retarget import Retarget
 
 
@@ -142,8 +142,10 @@ def capture(context, active, target, frames, object_paths, check_bones, progress
     all_frames = sorted(key_frames.union(range(int(frames[0]), int(frames[-1]) + 1)))
     controller_fk = active.target.controller_fk
     if controller_fk:
-        for name in arp_fk.SWITCHES:
-            samples[(arp_fk.switch_path(target.pose.bones[name]), name)] = [(frames[0], (1.,))]
+        controls = active.target.controls
+        for name in controls.SWITCHES:
+            samples[(fk_switches.switch_path(target.pose.bones[name], controls.SWITCH), name)] = [(frames[0], (1.,))]
+    locations = {name for name, constraint in active.links if constraint.type == 'COPY_LOCATION'}
     chain = (*upstream, active)
     for index, frame in enumerate(all_frames):
         set_frame(scene, frame)
@@ -162,7 +164,7 @@ def capture(context, active, target, frames, object_paths, check_bones, progress
                 path, values, rotations[bone.name] = rotation_channel(
                     bone.rotation_mode, quaternion, rotations.get(bone.name))
                 channels = [(path, values)]
-                if not controller_fk or bone.name == active.target.mapped[0]:
+                if not controller_fk or bone.name in locations:
                     channels.append(('location', tuple(location)))
                 if not controller_fk:
                     channels.append(('scale', tuple(scale)))
@@ -229,7 +231,7 @@ def bake_action(context, active, options, start, end, name, keys, progress, *, u
             animation.use_nla = False
         animation.action_blend_type, animation.action_influence = 'REPLACE', 1.
         if controller_fk:
-            arp_fk.release_fk(active.helper)
+            fk_switches.release_fk(active.helper)
             fk_released = True
         for index, (frame, matrices) in enumerate(expected.items()):
             set_frame(scene, frame)
@@ -255,7 +257,7 @@ def bake_action(context, active, options, start, end, name, keys, progress, *, u
                 for constraint in (*links, *constraints):
                     constraint.mute = False
                 if fk_released:
-                    arp_fk.force_fk(target, active.helper)
+                    fk_switches.force_fk(target, active.helper, active.target.controls)
             if action is not None:
                 bpy.data.actions.remove(action)
             if created_animation:
