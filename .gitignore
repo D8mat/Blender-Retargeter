@@ -1,3 +1,14 @@
 __pycache__/
 *.py[cod]
 *.zip
+
+# Local system and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.venv/
+.env
+.env.*
+*.blend1
+*.blend2

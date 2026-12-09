@@ -1,8 +1,12 @@
-# Toyxyz Blender Retargeter
+# Blender Retargeter
+
+This repository is a maintained copy of [Toyxyz Blender Retargeter](https://github.com/toyxyz/toyxyz-blender-retargeter), based on upstream version **0.4.38**. The original authorship, Git history and GPL-3.0-or-later license are preserved. No add-on behavior has been changed in this initial import.
+
+Repository: https://github.com/D8mat/Blender-Retargeter
 
 Transfer natural-looking humanoid motion between rigs with different body proportions in Blender 5.0 or later. Proportion-aware root travel, adjustable limb reach, and foot contact help adapt stride and foot placement to the target rig while preserving the source motion. Preview the result live and bake it to a Blender Action.
 
-[Download the latest release](https://github.com/toyxyz/toyxyz-blender-retargeter/releases/latest) · [Read the user guide](docs/USER_GUIDE.md)
+[Original upstream releases](https://github.com/toyxyz/toyxyz-blender-retargeter/releases/latest) · [Read the user guide](docs/USER_GUIDE.md)
 
 ## Demo
 
@@ -24,7 +28,7 @@ https://github.com/user-attachments/assets/92e0edd6-31b7-4b0c-9bfd-5ca1aa047eb9
 
 ## Quick start
 
-1. Download the add-on ZIP and install it from **Preferences → Get Extensions → Install from Disk**.
+1. Build the add-on ZIP from this repository (see below), then install it from **Preferences → Get Extensions → Install from Disk**.
 2. Open the **Retarget** tab in the 3D Viewport sidebar. Choose the **Source** and **Target** armatures.
 3. Click **Bone Mapping → Build Bones List**, review the assignments, and click **Connect**.
 4. Preview the motion and click **Bake to Action** when you are ready to edit the result.
